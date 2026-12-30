@@ -112,6 +112,7 @@ section{display:flex;flex-direction:column;gap:18px}
 form{display:grid;gap:10px}
 label{display:grid;gap:4px;font-size:.85rem;font-weight:700;color:var(--mute);min-width:0}
 input,select,textarea{width:100%;color:var(--fg)}
+label>input,label>select{min-width:0}
 textarea{resize:vertical}
 .dos{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .dos>*{min-width:0}
@@ -182,7 +183,7 @@ body{margin:0}[hidden]{display:none!important}
 </section>
 
 <section id="v-gastos" hidden>
- <div class="panel p2"><h2>Fijos de cada mes<span id="tfijos"></span></h2><div class="cuerpo" id="fijos"></div></div>
+ <div class="panel p2"><h2>Fijos<span id="tfijos"></span></h2><div class="cuerpo" id="fijos"></div></div>
  <div class="panel p3"><h2>Extras<span id="textras"></span></h2><div class="cuerpo" id="extras"></div></div>
 </section>
 
@@ -210,9 +211,11 @@ body{margin:0}[hidden]{display:none!important}
 <dialog id="dg"><h3 id="gtit"></h3><form id="fg">
  <label>Nombre<input id="nombre" required maxlength="60" placeholder="Luz, renta, regalo…"></label>
  <div class="dos"><label>Monto<input id="monto" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></label><label>Vence<input id="vence" type="date"></label></div>
- <div class="dos"><label>Tipo<select id="tipo"><option value="fijo">Fijo cada mes</option><option value="extra">Extra</option></select></label><label>Categoría<select id="cat"></select></label></div>
+ <div class="dos"><label>Se repite<select id="cada"><option value="0">No, una sola vez</option><option value="1">Cada mes</option><option value="3">Cada 3 meses</option><option value="6">Cada 6 meses</option><option value="12">Cada año</option></select></label><label>Categoría<select id="cat"></select></label></div>
+ <p class="clave" id="sale" hidden></p>
  <button class="pri">Guardar</button>
  <div class="dos"><button type="button" class="cerrar">Cancelar</button><button type="button" id="borrar">Borrar</button></div>
+ <button type="button" id="borrarsig" hidden></button>
 </form></dialog>
 <dialog id="dp"><h3 id="ptit"></h3><div id="quienes" style="display:grid;gap:8px"></div><button type="button" class="cerrar ancho">Cancelar</button></dialog>
 <dialog id="di"><h3>Dinero del mes</h3><form id="fi"><label>Ingresos del mes<input id="ing" type="number" min="0" step="0.01" inputmode="decimal"></label><label>Sobrante del mes anterior<input id="sob" type="number" min="0" step="0.01" inputmode="decimal"></label><button class="pri">Guardar</button><button type="button" class="cerrar">Cancelar</button></form></dialog>
@@ -269,6 +272,7 @@ const refrescar=()=>{clearTimeout(espera);espera=setTimeout(()=>cargar().catch((
 function documento(c,id){
  return{
   async set(d){revisar(await sb.from('datos').upsert({coleccion:c,id,contenido:d}));col(c).set(id,copia(d));avisarTodos()},
+  async crear(d){revisar(await sb.from('datos').upsert({coleccion:c,id,contenido:d},{onConflict:'coleccion,id',ignoreDuplicates:true}));if(!col(c).has(id)){col(c).set(id,copia(d));avisarTodos()}},
   async update(d){revisar(await sb.rpc('cambiar',{c,i:id,cambios:d}));col(c).set(id,{...col(c).get(id),...copia(d)});avisarTodos()},
   async delete(){revisar(await sb.from('datos').delete().eq('coleccion',c).eq('id',id));col(c).delete(id);avisarTodos()},
   onSnapshot(ok,mal){const o={c,id,ok,mal};oyentes.push(o);avisar(o)}
@@ -328,8 +332,37 @@ let compras=[],listoS=false,scat='frutas',urgente=false,vaciando=false;
 const SUPER={frutas:['🥬 Frutas y verduras',1],carnes:['🥩 Carnes',2],lacteos:['🧀 Lácteos',3],despensa:['🥫 Despensa',4],limpieza:['🧽 Limpieza',5],otros:['🛒 Otros',6]};
 const clave=()=>y+'-'+pad(m+1);
 const suma=l=>l.reduce((s,g)=>s+(+g.monto||0),0);
-const delMes=k=>gastos.filter(g=>g.mes===k).sort((a,b)=>!!a.pagado-!!b.pagado||String(a.vence||'9').localeCompare(String(b.vence||'9'))||String(a.nombre).localeCompare(String(b.nombre)));
-const tipo=g=>g.tipo==='extra'?'extra':'fijo';
+const CADA={1:'cada mes',3:'cada 3 meses',6:'cada 6 meses',12:'cada año'};
+const cada=g=>g.cada==null?(g.tipo==='extra'?0:1):(Object.hasOwn(CADA,g.cada)?+g.cada:0);
+const serie=g=>g.serie||String(g.id).replace(/^(\d{4}-\d{2}-)+/,'');
+const tipo=g=>cada(g)?'fijo':'extra';
+const nMes=k=>+k.slice(0,4)*12+ +k.slice(5)-1;
+const enDia=(k,d)=>k+'-'+pad(Math.min(d,new Date(+k.slice(0,4),+k.slice(5),0).getDate()));
+function delMes(k){
+ const reales=gastos.filter(g=>g.mes===k),ya=new Set(reales.map(serie)),ids=new Set(gastos.map(g=>g.id)),ult=new Map();
+ for(const g of gastos){if(!(g.mes<k))continue;const s=serie(g),a=ult.get(s);if(!a||g.mes>a.mes)ult.set(s,g)}
+ const norm=g=>String(g.nombre).trim().toLowerCase(),nombres=new Set(reales.map(norm)),vienen=[];
+ for(const [s,a] of [...ult].sort((a,b)=>b[1].mes.localeCompare(a[1].mes))){
+  const c=cada(a),id=k+'-'+s;
+  if(!c||ya.has(s)||ids.has(id)||(nMes(k)-nMes(a.mes))%c)continue;
+  if(a.cada==null&&nombres.has(norm(a)))continue;
+  nombres.add(norm(a));
+  const dia=a.dia||+String(a.vence||'').slice(8)||0;
+  vienen.push({...a,id,serie:s,mes:k,dia,cada:c,vence:dia?enDia(k,dia):'',pagado:false,quien:'',borrado:false});
+ }
+ return [...reales.filter(g=>!g.borrado),...vienen].sort((a,b)=>!!a.pagado-!!b.pagado||String(a.vence||'9').localeCompare(String(b.vence||'9'))||String(a.nombre).localeCompare(String(b.nombre)));
+}
+// Un gasto que sale por repetición se guarda hasta que alguien lo toca
+async function anotar(g,d){
+ const doc=db.doc('gastos/'+g.id);
+ if(!gastos.some(x=>x.id===g.id)){
+  const b={mes:g.mes,nombre:g.nombre,monto:+g.monto||0,vence:g.vence||'',dia:g.dia||0,pagado:false,quien:'',tipo:tipo(g),cat:cat(g),cada:cada(g),serie:serie(g)};
+  await(doc.crear?doc.crear(b):doc.set(b));
+ }
+ await doc.update(d);
+}
+const despues=g=>gastos.filter(x=>x.id!==g.id&&serie(x)===serie(g)&&x.mes>g.mes);
+const parar=x=>db.doc('gastos/'+x.id).update(x.pagado?{cada:0,tipo:'extra'}:{cada:0,tipo:'extra',borrado:true});
 const nombreDe=q=>q==='todos'?'entre todos':'por '+(personas[q]||'alguien');
 const aviso=t=>{$('aviso').textContent=t;$('aviso').hidden=!t};
 async function guardar(fn){
@@ -351,28 +384,11 @@ function fila(g){
  if(g.pagado)t='Pagado '+nombreDe(g.quien);
  const s=el('span','sub'+(tarde?' late':''));
  const [cn,ci]=CATS[cat(g)],punto=el('span','dot');punto.style.background=`var(--d${ci})`;
- s.append(punto,cn+' · '+t);i.append(s);
+ s.append(punto,cn+' · '+t+(cada(g)?' · ↻ '+CADA[cada(g)]:''));i.append(s);
  d.append(c,i);
  if(g.pagado){const a=el('span','ava',g.quien==='todos'?'✦':[...String(personas[g.quien]||'?')][0].toUpperCase());a.setAttribute('aria-hidden','true');d.append(a)}
  d.append(el('span','monto',g.monto?dinero(g.monto):'—'));
  return d;
-}
-
-function atajos(box,k){
- if(!listo||!escribe)return;
- const previos=gastos.filter(g=>tipo(g)==='fijo'&&g.mes<k);
- const actuales=delMes(k).filter(g=>tipo(g)==='fijo');
- if(previos.length){
-  const ult=previos.reduce((a,g)=>g.mes>a?g.mes:a,'');
-  const id=g=>k+'-'+g.id.replace(/^(\d{4}-\d{2}-)+/,'');
-  const faltan=previos.filter(g=>g.mes===ult&&!actuales.some(f=>f.nombre===g.nombre)&&!gastos.some(x=>x.id===id(g)));
-  if(!faltan.length)return;
-  const [yy,mm]=[y,m];
-  box.append(boton(`Traer ${faltan.length} gasto${faltan.length>1?'s':''} fijo${faltan.length>1?'s':''} de ${MESES[+ult.slice(5)-1]}`,'pri ancho',()=>guardar(()=>Promise.all(faltan.map(g=>{
-   let v='';if(g.vence)v=k+'-'+pad(Math.min(+g.vence.slice(8),new Date(yy,mm+1,0).getDate()));
-   return db.doc('gastos/'+id(g)).set({mes:k,nombre:g.nombre,monto:+g.monto||0,vence:v,pagado:false,quien:'',tipo:'fijo',cat:cat(g)});
-  })))));
- }
 }
 
 function lista(box,l,vacio){
@@ -395,7 +411,6 @@ function pintar(){
 
  const prox=$('prox');
  lista(prox,pend.slice(0,5),l.length?'¡Todo pagado este mes! 🎉':'Anota el primer gasto en el cuadro de arriba.');
- atajos(prox,k);
 
  const cal=$('cal');cal.replaceChildren();
  for(const d of 'LMMJVSD')cal.append(el('b','',d));
@@ -437,8 +452,7 @@ function pintar(){
  const fj=l.filter(g=>tipo(g)==='fijo'),ex=l.filter(g=>tipo(g)==='extra');
  $('tfijos').textContent=dinero(suma(fj));$('textras').textContent=dinero(suma(ex));
  lista($('fijos'),fj,'Aquí van la renta, la luz y lo que se repite.');
- atajos($('fijos'),k);
- lista($('extras'),ex,'Si surge algo más, anótalo como Extra.');
+ lista($('extras'),ex,'Lo que pasa una sola vez aparece aquí.');
 
  const mt=$('metas');mt.replaceChildren();
  if(!metas.length)mt.append(el('p','vacio','Creen su primera meta de ahorro.'));
@@ -496,20 +510,30 @@ function vistas(){
  $('rapido').hidden=!escribe||vista==='metas'||s;
  $('hmes').hidden=s;$('hsuper').hidden=!s;$('anios').style.visibility=s?'hidden':'';
 }
+function pistaRepite(){
+ const c=+$('cada').value,k=$('vence').value.slice(0,7)||(editando?editando.mes:clave()),n=nMes(k)+c;
+ $('sale').hidden=!c;
+ $('sale').textContent=c?'La siguiente sale sola en '+new Date(Math.floor(n/12),n%12,1).toLocaleDateString('es-US',{month:'long',year:'numeric'})+'.':'';
+}
+function botonesBorrar(){
+ const g=editando,r=!!(g&&cada(g));
+ $('borrar').hidden=!g;$('borrar').textContent=porBorrar==='uno'?'Confirmar borrar':r?'Borrar este':'Borrar';
+ $('borrarsig').hidden=!r;$('borrarsig').textContent=porBorrar==='todos'?'Confirmar: borrar y no repetir':'Borrar este y los siguientes';
+}
 function abrirGasto(g,fecha){
- editando=g?g.id:null;porBorrar='';$('fg').reset();
+ editando=g||null;porBorrar='';$('fg').reset();
  $('gtit').textContent=g?'Editar gasto':'Anotar gasto';
  $('nombre').value=g?g.nombre:'';$('monto').value=g&&g.monto?g.monto:'';
  $('vence').value=g?g.vence||'':fecha||'';
- $('tipo').value=g?tipo(g):'extra';$('cat').value=g?cat(g):'otros';
- $('borrar').hidden=!g;$('borrar').textContent='Borrar';
+ $('cada').value=g?cada(g):0;$('cat').value=g?cat(g):'otros';
+ botonesBorrar();pistaRepite();
  $('dg').showModal();
 }
 function elegirQuien(g){
  $('ptit').textContent='¿Quién pagó '+g.nombre+'?';
  const box=$('quienes');box.replaceChildren();
  for(const [id,n] of [...Object.entries(personas),['todos','Entre todos']])
-  box.append(boton(n,'pri',async()=>{if(await guardar(()=>db.doc('gastos/'+g.id).update({pagado:true,quien:id})))$('dp').close()}));
+  box.append(boton(n,'pri',async()=>{if(await guardar(()=>anotar(g,{pagado:true,quien:id})))$('dp').close()}));
  $('dp').showModal();
 }
 const guardaMes=(k,d)=>guardar(()=>meses[k]?db.doc('meses/'+k).update(d):db.doc('meses/'+k).set(d));
@@ -562,19 +586,36 @@ $('limpiar').onclick=()=>{
 $('kIng').onclick=()=>{const i=meses[clave()]||{};$('ing').value=i.ingreso||'';$('sob').value=i.sobrante||'';$('di').showModal()};
 $('fi').onsubmit=async e=>{e.preventDefault();if(await guardaMes(clave(),{ingreso:+$('ing').value||0,sobrante:+$('sob').value||0}))$('di').close()};
 $('nota').onchange=()=>guardaMes(clave(),{nota:$('nota').value});
+$('cada').onchange=()=>{porBorrar='';pistaRepite()};
+$('vence').onchange=pistaRepite;
 $('fg').onsubmit=async e=>{
  e.preventDefault();
  const nombre=$('nombre').value.trim();if(!nombre)return;
- const vence=$('vence').value,d={nombre,monto:+$('monto').value||0,vence,tipo:$('tipo').value,cat:$('cat').value};
+ const g=editando,c=+$('cada').value,vence=$('vence').value;
+ const d={nombre,monto:+$('monto').value||0,vence,tipo:c?'fijo':'extra',cat:$('cat').value,cada:c};
+ if(!g||vence!==(g.vence||''))d.dia=vence?+vence.slice(8):0;
  if(vence)d.mes=vence.slice(0,7);
- const id=editando,enviar=e.submitter;if(enviar)enviar.disabled=true;
- const ok=await guardar(()=>id?db.doc('gastos/'+id).update(d):db.collection('gastos').add({mes:clave(),...d,pagado:false,quien:''}));
+ const enviar=e.submitter;if(enviar)enviar.disabled=true;
+ const ok=await guardar(async()=>{
+  if(!g)return db.collection('gastos').add({mes:clave(),...d,pagado:false,quien:''});
+  const luego=c!==cada(g)?despues(g):[];
+  await anotar(g,d);
+  await Promise.all(luego.map(x=>c?db.doc('gastos/'+x.id).update({cada:c,tipo:'fijo'}):parar(x)));
+ });
  if(enviar)enviar.disabled=false;
  if(ok){$('dg').close();if(vence){y=+vence.slice(0,4);m=+vence.slice(5,7)-1;pintar();centrar()}}
 };
 $('borrar').onclick=async()=>{
- if(porBorrar!==editando){porBorrar=editando;$('borrar').textContent='Confirmar borrar';return}
- const id=editando;porBorrar='';if(await guardar(()=>db.doc('gastos/'+id).delete()))$('dg').close();
+ if(porBorrar!=='uno'){porBorrar='uno';botonesBorrar();return}
+ porBorrar='';const g=editando;
+ // Si el gasto tiene historia, se oculta en vez de borrarse, para que no reaparezca
+ const conHistoria=cada(g)||gastos.some(x=>x.id!==g.id&&serie(x)===serie(g));
+ if(await guardar(()=>conHistoria?anotar(g,{borrado:true}):db.doc('gastos/'+g.id).delete()))$('dg').close();
+};
+$('borrarsig').onclick=async()=>{
+ if(porBorrar!=='todos'){porBorrar='todos';botonesBorrar();return}
+ porBorrar='';const g=editando,luego=despues(g);
+ if(await guardar(async()=>{await anotar(g,{borrado:true,cada:0,tipo:'extra'});await Promise.all(luego.map(parar))}))$('dg').close();
 };
 $('fm').onsubmit=async e=>{e.preventDefault();const nombre=$('mnom').value.trim();if(!nombre)return;
  if(await guardar(()=>db.collection('metas').add({nombre,meta:+$('mtot').value||0,llevado:0})))$('fm').reset()};
